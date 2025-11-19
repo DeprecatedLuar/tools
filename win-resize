@@ -1,0 +1,8 @@
+#!/bin/bash
+# Window resize utility wrapper
+# Usage: win-resize <h|j|k|l> [step_size]
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+source "$SCRIPT_DIR/lib/window-resize.sh"
+
+resize_window "$@"

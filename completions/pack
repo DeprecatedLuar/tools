@@ -1,0 +1,19 @@
+# bash completion for pack command
+
+_pack_completions() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local prev="${COMP_WORDS[COMP_CWORD-1]}"
+
+    # If current word starts with -, complete with flags
+    if [[ "$cur" == -* ]]; then
+        COMPREPLY=($(compgen -W "-c --copy --zip" -- "$cur"))
+        return 0
+    fi
+
+    # Default: complete with files and directories
+    COMPREPLY=($(compgen -f -- "$cur"))
+
+    return 0
+}
+
+complete -F _pack_completions pack

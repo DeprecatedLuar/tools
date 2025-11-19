@@ -1,0 +1,202 @@
+#!/bin/bash
+
+set -euo pipefail
+
+# Get network info
+NETWORK=$(ip route | grep default | awk '{print $3}' | sed 's/\.[0-9]*$/.0\/24/')
+GATEWAY_IP=$(ip route | grep default | awk '{print $3}')
+THIS_DEVICE_IP=$(ip route get 8.8.8.8 2>/dev/null | grep -oP 'src \K[^ ]+' || echo "")
+THIS_HOSTNAME=$(hostname)
+THIS_MAC=$(ip link show | awk '/ether/ {print $2; exit}')
+
+# Temp file
+TEMP_NMAP=$(mktemp)
+
+# Cleanup on exit
+trap "rm -f $TEMP_NMAP" EXIT
+
+# ARP discovery - catches devices that block ping (power-saving mode, firewalls)
+NETWORK_PREFIX=$(ip route | grep default | awk '{print $3}' | sed 's/\.[0-9]*$//')
+TEMP_ARP=$(mktemp)
+trap "rm -f $TEMP_NMAP $TEMP_ARP" EXIT
+
+arp -a | grep "^.*($NETWORK_PREFIX\." | grep -v "incomplete" | awk '
+{
+    hostname = $1
+    match($0, /\(([^)]+)\)/, ip_match)
+    ip = ip_match[1]
+    match($0, /at ([^ ]+)/, mac_match)
+    mac = mac_match[1]
+    if (hostname == "?") hostname = ""
+    print ip "|" mac "|" hostname
+}
+' > "$TEMP_ARP"
+
+# Single scan - port scan gets everything: hostnames, MACs, vendors, AND open ports
+# Using default SYN scan (not -sT) for reliable hostname resolution
+# -Pn: Skip ping check (devices in power-save mode block ICMP)
+PORT_LIST="22,80,443,2222,8022,8080,3000,5000,5678"
+sudo nmap -Pn -p "$PORT_LIST" "$NETWORK" 2>/dev/null > "$TEMP_NMAP"
+
+# Parse nmap output and build JSON
+awk -v gateway="$GATEWAY_IP" -v this_device="$THIS_DEVICE_IP" -v this_hostname="$THIS_HOSTNAME" -v this_mac="$THIS_MAC" -v arp_file="$TEMP_ARP" '
+BEGIN {
+    print "["
+    first = 1
+
+    # Load ARP data first
+    while ((getline line < arp_file) > 0) {
+        split(line, parts, "|")
+        arp_ip = parts[1]
+        arp_mac = parts[2]
+        arp_hostname = parts[3]
+
+        # Store ARP data
+        arp_macs[arp_ip] = arp_mac
+        if (arp_hostname != "") {
+            arp_hostnames[arp_ip] = arp_hostname
+        }
+    }
+    close(arp_file)
+}
+
+/Nmap scan report for/ {
+    # Save previous device
+    if (current_ip != "") {
+        save_device()
+    }
+
+    # Parse new device
+    if ($6 ~ /^\(/) {
+        # Format: "Nmap scan report for hostname (IP)"
+        hostname = $5
+        ip = $6
+        gsub(/\(|\)/, "", ip)
+    } else {
+        # Format: "Nmap scan report for IP"
+        hostname = ""
+        ip = $5
+    }
+
+    current_ip = ip
+    current_hostname = hostname
+    current_mac = ""
+    current_vendor = ""
+    current_ports = ""
+}
+
+/MAC Address:/ {
+    current_mac = $3
+    if ($4 ~ /^\(/) {
+        current_vendor = ""
+        for (i = 4; i <= NF; i++) {
+            current_vendor = current_vendor $i " "
+        }
+        gsub(/\(|\)/, "", current_vendor)
+        gsub(/^ +| +$/, "", current_vendor)
+    }
+}
+
+/^[0-9]+\/tcp[ \t]+open/ {
+    port = $1
+    gsub(/\/tcp/, "", port)
+    if (current_ports == "") {
+        current_ports = port
+    } else {
+        current_ports = current_ports "," port
+    }
+}
+
+function save_device() {
+    is_gateway = (current_ip == gateway) ? "true" : "false"
+    is_this = (current_ip == this_device) ? "true" : "false"
+
+    # Track if we found this device
+    if (current_ip == this_device) {
+        found_this = 1
+    }
+
+    # Mark as seen in nmap
+    nmap_seen[current_ip] = 1
+
+    # Merge with ARP data - prefer nmap hostname, fallback to ARP
+    if (current_hostname == "" && arp_hostnames[current_ip] != "") {
+        current_hostname = arp_hostnames[current_ip]
+    }
+    # Prefer nmap MAC, fallback to ARP
+    if (current_mac == "" && arp_macs[current_ip] != "") {
+        current_mac = arp_macs[current_ip]
+    }
+
+    if (!first) print ","
+    first = 0
+
+    printf "  {\n"
+    printf "    \"ip\": \"%s\",\n", current_ip
+    printf "    \"mac\": \"%s\",\n", current_mac
+    printf "    \"hostname\": %s,\n", (current_hostname != "" ? "\"" current_hostname "\"" : "null")
+    printf "    \"vendor\": %s,\n", (current_vendor != "" ? "\"" current_vendor "\"" : "null")
+
+    # Format open_ports as array
+    if (current_ports != "") {
+        printf "    \"open_ports\": ["
+        split(current_ports, port_array, ",")
+        for (i = 1; i <= length(port_array); i++) {
+            if (i > 1) printf ", "
+            printf "%s", port_array[i]
+        }
+        printf "],\n"
+    } else {
+        printf "    \"open_ports\": [],\n"
+    }
+
+    printf "    \"is_gateway\": %s,\n", is_gateway
+    printf "    \"is_this_device\": %s\n", is_this
+    printf "  }"
+}
+
+END {
+    # Save last device from nmap
+    if (current_ip != "") {
+        save_device()
+    }
+
+    # Add devices from ARP that nmap missed (blocking ping, etc.)
+    for (arp_ip in arp_macs) {
+        if (!nmap_seen[arp_ip] && arp_ip != this_device) {
+            is_gateway = (arp_ip == gateway) ? "true" : "false"
+
+            if (!first) print ","
+            first = 0
+
+            printf "  {\n"
+            printf "    \"ip\": \"%s\",\n", arp_ip
+            printf "    \"mac\": \"%s\",\n", arp_macs[arp_ip]
+            printf "    \"hostname\": %s,\n", (arp_hostnames[arp_ip] != "" ? "\"" arp_hostnames[arp_ip] "\"" : "null")
+            printf "    \"vendor\": null,\n"
+            printf "    \"open_ports\": [],\n"
+            printf "    \"is_gateway\": %s,\n", is_gateway
+            printf "    \"is_this_device\": false\n"
+            printf "  }"
+        }
+    }
+
+    # Add this device if not already present
+    if (this_device != "" && !found_this && !nmap_seen[this_device]) {
+        if (!first) print ","
+
+        printf "  {\n"
+        printf "    \"ip\": \"%s\",\n", this_device
+        printf "    \"mac\": \"%s\",\n", this_mac
+        printf "    \"hostname\": \"%s\",\n", this_hostname
+        printf "    \"vendor\": null,\n"
+        printf "    \"open_ports\": [],\n"
+        printf "    \"is_gateway\": false,\n"
+        printf "    \"is_this_device\": true\n"
+        printf "  }"
+    }
+
+    print ""
+    print "]"
+}
+' "$TEMP_NMAP"

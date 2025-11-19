@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+
+# sqled - SQL database utility
+# Usage: sqled <command> [args...]
+
+# Configuration
+DB_URL="${MENTOROS_DB:-}"
+
+if [ -z "$DB_URL" ]; then
+    echo "Error: MENTOROS_DB environment variable not set"
+    echo "Set it in your bash config with: export MENTOROS_DB='postgresql://...'"
+    exit 1
+fi
+
+cmd_edit() {
+    local table="$1"
+    local column="$2"
+    local where="$3"
+    local tmpfile="/tmp/sqled_edit_$$.json"
+
+    if [ -z "$table" ] || [ -z "$column" ] || [ -z "$where" ]; then
+        echo "Usage: sqled edit <table> <column> <where_clause>"
+        echo "Example: sqled edit coaches config_json \"client_id = 'hassan-bash'\""
+        return 1
+    fi
+
+    # Fetch single field (pretty-printed)
+    psql "$DB_URL" -t -A \
+        -c "SELECT jsonb_pretty($column) FROM $table WHERE $where;" > "$tmpfile"
+
+    # Check if we got a result (file should not be empty)
+    if [ ! -s "$tmpfile" ]; then
+        echo "Error: Query returned no results"
+        rm "$tmpfile"
+        return 1
+    fi
+
+    # Save original
+    cp "$tmpfile" "${tmpfile}.orig"
+
+    # Edit
+    ${EDITOR:-vim} "$tmpfile"
+
+    # Check if changed
+    if diff -q "$tmpfile" "${tmpfile}.orig" > /dev/null; then
+        echo "No changes made, skipping update"
+        rm "$tmpfile" "${tmpfile}.orig"
+        return 0
+    fi
+
+    # Update back (using dollar quoting to avoid escaping)
+    psql "$DB_URL" <<EOF
+UPDATE $table
+SET $column = \$\$$(cat "$tmpfile")\$\$::jsonb
+WHERE $where;
+EOF
+
+    if [ $? -eq 0 ]; then
+        echo "Updated $table.$column WHERE $where"
+    else
+        echo "Error: Update failed"
+        rm "$tmpfile" "${tmpfile}.orig"
+        return 1
+    fi
+    rm "$tmpfile" "${tmpfile}.orig"
+}
+
+cmd_run() {
+    local tmpfile="/tmp/sqled_run_$$.sql"
+
+    # Open editor with blank file
+    ${EDITOR:-vim} "$tmpfile"
+
+    # Check if file is empty
+    if [ ! -s "$tmpfile" ]; then
+        echo "No query written, exiting"
+        rm -f "$tmpfile"
+        return 0
+    fi
+
+    # Execute query and show results
+    psql "$DB_URL" -f "$tmpfile"
+    local exit_code=$?
+
+    rm -f "$tmpfile"
+    return $exit_code
+}
+
+case "$1" in
+    edit)
+        shift
+        cmd_edit "$@"
+        ;;
+    run)
+        shift
+        cmd_run "$@"
+        ;;
+    *)
+        echo "Usage: sqled <command> [args...]"
+        echo ""
+        echo "Commands:"
+        echo "  edit <table> <column> <where_clause>  Edit a field in your editor"
+        echo "  run                                    Write and execute a SQL query"
+        exit 1
+        ;;
+esac

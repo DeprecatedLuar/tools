@@ -1,0 +1,8 @@
+#!/bin/bash
+# Window move utility wrapper
+# Usage: win-move <h|j|k|l|left|right|up|down> [step_size]
+
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+source "$SCRIPT_DIR/lib/window-resize.sh"
+
+move_window "$@"

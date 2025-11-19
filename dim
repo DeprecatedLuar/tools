@@ -1,0 +1,33 @@
+#!/bin/bash
+# Simple xrandr brightness control with relative adjustments
+# Usage: dim {1-100 | up|down | +|-}
+# Values: 10=10%, 50=50%, 100=100%
+
+OUTPUT=$(xrandr | grep " connected" | head -n1 | cut -d" " -f1)
+BRIGHTNESS_FILE="/tmp/brightness_${OUTPUT}"
+
+# Initialize if needed (store as integer 1-100)
+[ ! -f "$BRIGHTNESS_FILE" ] && echo "100" > "$BRIGHTNESS_FILE"
+
+CURRENT=$(cat "$BRIGHTNESS_FILE")
+
+case "$1" in
+    up|+)   NEW=$(awk "BEGIN {print $CURRENT + 10}") ;;
+    down|-) NEW=$(awk "BEGIN {print $CURRENT - 10}") ;;
+    *)      NEW="$1" ;;
+esac
+
+# Clamp 1 - 100
+NEW=$(awk "BEGIN {
+    v = $NEW;
+    if (v > 100) v = 100;
+    if (v < 1) v = 1;
+    printf \"%.0f\", v
+}")
+
+# Convert to xrandr format (0.01 - 1.0)
+XRANDR_VALUE=$(awk "BEGIN {print $NEW / 100}")
+
+echo "Setting $OUTPUT to brightness $NEW ($XRANDR_VALUE)"
+xrandr --output "$OUTPUT" --brightness "$XRANDR_VALUE" 2>&1
+echo "$NEW" > "$BRIGHTNESS_FILE"

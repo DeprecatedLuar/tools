@@ -1,0 +1,17 @@
+# bash completion for unpack command
+
+_unpack_completions() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+
+    # Complete with archive files only
+    COMPREPLY=($(compgen -f -X '!*.@(tar.gz|tgz|tar.bz2|tbz2|tar.xz|txz|tar|zip|7z|rar|gz|bz2)' -- "$cur"))
+
+    # Add directory completion as fallback
+    if [[ ${#COMPREPLY[@]} -eq 0 ]]; then
+        COMPREPLY=($(compgen -d -- "$cur"))
+    fi
+
+    return 0
+}
+
+complete -F _unpack_completions unpack

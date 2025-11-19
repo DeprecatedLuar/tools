@@ -1,0 +1,40 @@
+#!/bin/bash
+
+PICTURES_DIR="$HOME/Media/Pictures"
+SCREENSHOTS_DIR="$HOME/Media/Pictures/Screenshots"
+SCRIPT_DIR="$(dirname "$(readlink -f "$0")")"
+
+freeze=true
+notify=true
+
+for arg in "$@"; do
+    case "$arg" in
+        --temp|-t)
+            filename="temp.png"
+            output_path="$PICTURES_DIR/$filename"
+            notify=false
+            ;;
+        --no-freeze|-n)
+            freeze=false
+            ;;
+    esac
+done
+
+if [[ -z "$filename" ]]; then
+    filename="$(date +%Y-%m-%d_%H-%M-%S).webp"
+    output_path="$SCREENSHOTS_DIR/$filename"
+fi
+
+# if [[ "$freeze" == true ]]; then
+#     "$SCRIPT_DIR/lib/screenfreeze.sh"
+# fi
+
+if /bin/maim -s | tee >(/bin/convert - -quality 90 "$output_path") | /bin/xclip -selection clipboard -t image/png; then
+    if [[ "$notify" == true ]]; then
+        /bin/notify-send -i camera-photo "Screenshot saved & copied" "$filename"
+    fi
+else
+    if [[ "$notify" == true ]]; then
+        /bin/notify-send -i dialog-error "Screenshot failed" "Could not save screenshot"
+    fi
+fi
