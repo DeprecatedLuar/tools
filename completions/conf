@@ -1,0 +1,11 @@
+# bash completion for conf command
+
+_conf_completions() {
+    local cur="${COMP_WORDS[COMP_CWORD]}"
+    local configs="ssh hosts fstab environment hostname resolv grub sources profile"
+
+    COMPREPLY=($(compgen -W "$configs" -- "$cur"))
+    return 0
+}
+
+complete -F _conf_completions conf

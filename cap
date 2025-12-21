@@ -1,0 +1,135 @@
+#!/bin/bash
+
+#--[Configuration]----------------------------------
+
+PICTURES_DIR="$(xdg-user-dir PICTURES)"
+SCREENSHOTS_DIR="$PICTURES_DIR/screenshots"
+
+#--[State Variables]--------------------------------
+
+notify_mode="none"  # none, minimal, full
+freeze=false
+temp_mode=false
+mode="area"  # area, full
+debug=false
+
+#--[Cleanup Functions]------------------------------
+
+cleanup_freeze() {
+    [[ -n "$FEH_PID" ]] && kill "$FEH_PID" 2>/dev/null
+    [[ -f "$FREEZE_TEMP" ]] && rm "$FREEZE_TEMP"
+}
+
+#--[Argument Parsing]-------------------------------
+
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        -t|--temp)
+            temp_mode=true
+            shift
+            ;;
+        -f|--freeze)
+            freeze=true
+            shift
+            ;;
+        -n|--notify-minimal|--notify)
+            notify_mode="minimal"
+            shift
+            ;;
+        -N|--notify-full)
+            notify_mode="full"
+            shift
+            ;;
+        --debug)
+            debug=true
+            shift
+            ;;
+        -*)
+            # Handle combined short flags like -ftn
+            if [[ "$1" =~ ^-[tfnN]+$ ]]; then
+                flags="${1#-}"
+                for ((i=0; i<${#flags}; i++)); do
+                    case "${flags:$i:1}" in
+                        t) temp_mode=true ;;
+                        f) freeze=true ;;
+                        n) notify_mode="minimal" ;;
+                        N) notify_mode="full" ;;
+                    esac
+                done
+                shift
+            else
+                echo "Unknown flag: $1" >&2
+                shift
+            fi
+            ;;
+        *)
+            # Positional argument (mode)
+            mode="$1"
+            shift
+            ;;
+    esac
+done
+
+[[ "$debug" == true ]] && echo "[DEBUG] Args parsed: mode=$mode notify_mode=$notify_mode freeze=$freeze temp_mode=$temp_mode" >&2
+
+#--[Screenshot Setup]-------------------------------
+
+if [[ "$temp_mode" == true ]]; then
+    filename="temp.png"
+    output_path="$PICTURES_DIR/$filename"
+else
+    filename="$(date +%Y-%m-%d_%H-%M-%S).webp"
+    output_path="$SCREENSHOTS_DIR/$filename"
+fi
+
+if [[ "$freeze" == true ]]; then
+    FREEZE_TEMP="/tmp/screenfreeze_$$.png"
+    /bin/maim "$FREEZE_TEMP"
+    feh -FZ "$FREEZE_TEMP" &
+    FEH_PID=$!
+    sleep 0.3
+fi
+
+case "$mode" in
+    full)
+        if [[ "$freeze" == true ]]; then
+            MAIM_OPTS="-l"
+        else
+            MAIM_OPTS="-b 2 -c 0.35,0.55,0.85,0.25 -l"
+        fi
+        ;;
+    area|*)
+        if [[ "$freeze" == true ]]; then
+            MAIM_OPTS="-s -l"
+        else
+            MAIM_OPTS="-s -b 2 -c 0.35,0.55,0.85,0.25 -l"
+        fi
+        ;;
+esac
+
+#--[Main Execution]---------------------------------
+
+if /bin/maim $MAIM_OPTS | tee >(/bin/convert - -quality 90 "$output_path") | /bin/xclip -selection clipboard -t image/png; then
+    cleanup_freeze
+
+    #--[Notifications]------------------------------
+
+    [[ "$debug" == true ]] && echo "[DEBUG] Notification: notify_mode=$notify_mode output_path=$output_path filename=$filename" >&2
+
+    case "$notify_mode" in
+        minimal)
+            [[ "$debug" == true ]] && echo "[DEBUG] Running: notify-send -h string:image-path:\"$output_path\" \" \" \"\"" >&2
+            /bin/notify-send -h string:image-path:"$output_path" " " ""
+            ;;
+        full)
+            [[ "$debug" == true ]] && echo "[DEBUG] Running: notify-send -h string:image-path:\"$output_path\" \"Screenshot saved & copied\" \"$filename\"" >&2
+            /bin/notify-send -h string:image-path:"$output_path" "Screenshot saved & copied" "$filename"
+            ;;
+    esac
+else
+    cleanup_freeze
+
+    if [[ "$notify_mode" != "none" ]]; then
+        /bin/notify-send -i dialog-error "Screenshot failed" "Could not save screenshot"
+    fi
+fi
